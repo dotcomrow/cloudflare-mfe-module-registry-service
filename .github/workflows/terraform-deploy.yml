@@ -7,6 +7,11 @@ on:
       - prod
   workflow_dispatch:
     inputs:
+      preview_from_prod:
+        description: Deploy the isolated Preview registry from the reviewed prod ref
+        required: false
+        default: false
+        type: boolean
       retry_source_run_id:
         description: Internal marker used when Terraform Deploy is dispatched by the auto-retry workflow.
         required: false
@@ -42,11 +47,24 @@ jobs:
       - name: Resolve deployment target
         id: target
         if: ${{ steps.check_state.outputs.initial_deploy_state == 'disabled_manually' }}
+        env:
+          PREVIEW_FROM_PROD: ${{ inputs.preview_from_prod || false }}
         run: |
+          set -euo pipefail
           PROD_WORKSPACE="${TFC_WORKSPACE_PRODUCTION:-${{ github.event.repository.name }}}"
           PREVIEW_WORKSPACE="${TFC_WORKSPACE_PREVIEW:-${{ github.event.repository.name }}-preview}"
 
-          if [ "${GITHUB_REF_NAME}" = "prod" ]; then
+          if [ "${PREVIEW_FROM_PROD}" = "true" ]; then
+            if [ "${GITHUB_REF_NAME}" != "prod" ] || [ "${PREVIEW_WORKSPACE}" = "${PROD_WORKSPACE}" ]; then
+              echo "Preview deployment requires the prod ref and a distinct Preview workspace." >&2
+              exit 1
+            fi
+            echo "workspace=${PREVIEW_WORKSPACE}" >> "$GITHUB_OUTPUT"
+            echo "deployment_environment=preview" >> "$GITHUB_OUTPUT"
+            echo "manage_d1_resources=false" >> "$GITHUB_OUTPUT"
+            echo "manage_r2_resources=true" >> "$GITHUB_OUTPUT"
+            echo "wrangler_env=preview" >> "$GITHUB_OUTPUT"
+          elif [ "${GITHUB_REF_NAME}" = "prod" ]; then
             echo "workspace=${PROD_WORKSPACE}" >> "$GITHUB_OUTPUT"
             echo "deployment_environment=production" >> "$GITHUB_OUTPUT"
             echo "manage_d1_resources=true" >> "$GITHUB_OUTPUT"
@@ -114,7 +132,7 @@ jobs:
   dispatch-auto-retry:
     name: Dispatch auto retry
     needs: deploy
-    if: ${{ always() && needs.deploy.result == 'failure' && (github.ref_name == 'dev' || github.ref_name == 'prod') && (github.event_name != 'workflow_dispatch' || github.event.inputs.retry_source_run_id == '' || github.event.inputs.retry_source_run_id == null) }}
+    if: ${{ always() && needs.deploy.result == 'failure' && !inputs.preview_from_prod && (github.ref_name == 'dev' || github.ref_name == 'prod') && (github.event_name != 'workflow_dispatch' || github.event.inputs.retry_source_run_id == '' || github.event.inputs.retry_source_run_id == null) }}
     runs-on: ubuntu-latest
 
     steps:

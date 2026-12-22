@@ -39,7 +39,7 @@ resource "cloudflare_worker_version" "app" {
     }
   ]
 
-  bindings = [
+  bindings = concat([
     {
       type = "d1"
       name = "REGISTRY_DB"
@@ -175,9 +175,27 @@ resource "cloudflare_worker_version" "app" {
       name = "MODULE_VERSION_RETENTION_LIMIT"
       text = tostring(var.module_version_retention_limit)
     }
-  ]
+    ], local.is_preview_deployment && var.preview_registry_writer_token != "" ? [
+    {
+      type = "plain_text"
+      name = "PREVIEW_REGISTRY_WRITE_ORIGIN"
+      text = "https://${local.preview_hostname}"
+    },
+    {
+      type = "secret_text"
+      name = "PREVIEW_REGISTRY_WRITER_TOKEN"
+      text = var.preview_registry_writer_token
+    },
+  ] : [])
 
   lifecycle {
+    precondition {
+      condition = !local.is_preview_deployment || var.preview_registry_writer_token == "" || (
+        local.preview_hostname != "" && local.preview_hostname != local.app_hostname &&
+        local.d1_registry_preview_id != local.d1_registry_production_id
+      )
+      error_message = "Preview registry writes require a distinct Preview hostname and database."
+    }
     precondition {
       condition     = fileexists(local.worker_entry_file)
       error_message = "Missing bundled Worker entrypoint at ${local.worker_entry_file}. Run wrangler deploy --dry-run to terraform/worker-build before Terraform apply."
