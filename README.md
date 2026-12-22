@@ -231,8 +231,8 @@ Optional GitHub Repository Variables can override workspace names:
 
 Deploy the reviewed `prod` ref to the registry Preview workspace using the
 `preview_from_prod` input on Terraform Deploy. Provision the Preview workspace
-first if it is absent. It must use the existing Preview D1 database and a
-distinct Preview custom domain. The GraphQL worker uses
+first if it is absent. Use a separate Preview D1 database and a distinct
+Preview custom domain. The GraphQL worker uses
 `cloudflare-mfe-module-registry-service-preview.suncoast.systems`.
 
 If the original Preview database is missing, set `manage_workspace_preview_d1`
