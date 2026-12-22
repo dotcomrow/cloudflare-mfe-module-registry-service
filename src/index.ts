@@ -12,6 +12,7 @@ import {
   listModules,
   promoteModuleVersion,
   publishModuleVersion,
+  updateAuthGatewayApp,
   upsertAuthGatewayApp,
   validateAuthGatewayOwnedAppsDeletePayload,
   validateAuthGatewayAppUpsertPayload,
@@ -695,7 +696,9 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
     }
 
     const payload = validateAuthGatewayAppUpsertPayload(rawPayload);
-    const app = await upsertAuthGatewayApp(env.REGISTRY_DB, payload, principal);
+    const app = isRecord(rawPayload) && "expected_updated_at" in rawPayload
+      ? await updateAuthGatewayApp(env.REGISTRY_DB, payload, principal, rawPayload.expected_updated_at)
+      : await upsertAuthGatewayApp(env.REGISTRY_DB, payload, principal);
 
     return jsonResponse(
       {
