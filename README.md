@@ -242,6 +242,10 @@ Apply the repository's D1 migrations against that database before testing
 registry reads or writes. For an existing Preview workspace, check for data
 that needs to be restored before directing requests to the new database.
 
+The production workspace manages its production D1 database. Terraform forgets
+the legacy Preview database in production state without deleting it. Only the
+Preview workspace looks up or provisions a Preview database.
+
 Set the sensitive Terraform variable `preview_registry_writer_token` in that
 workspace. Use the same dedicated credential as the GraphQL worker's Vault
 entry `secret/data/graphql-registry-preview-writer-token` with field `value`.
