@@ -128,6 +128,21 @@ variable "preview_registry_writer_token" {
   }
 }
 
+variable "production_registry_promotion_keys" {
+  type        = map(string)
+  default     = {}
+  description = "Public PEM verification keys indexed by Vault key version, for example v1. Set in the production workspace only."
+
+  validation {
+    condition = alltrue([
+      for id, pem in var.production_registry_promotion_keys :
+      can(regex("^v[1-9][0-9]{0,9}$", id)) && startswith(trimspace(pem), "-----BEGIN PUBLIC KEY-----") &&
+      endswith(trimspace(pem), "-----END PUBLIC KEY-----")
+    ])
+    error_message = "Provide public PEM keys indexed by Vault key version, such as v1."
+  }
+}
+
 variable "manage_worker_domains" {
   type        = bool
   description = "When true, Terraform manages Workers custom domain mappings."

@@ -3,6 +3,7 @@ import {
   requireKeycloakPublishAuth,
   requirePublishAuth,
 } from "./google-auth";
+import { operationVerificationKeys, verifyOperationAuthorization } from "./operation-authorization";
 import {
   deleteOwnedAuthGatewayApps,
   getAuthGatewayApp,
@@ -605,6 +606,44 @@ async function promotePreviewModule(request: Request, env: Env, principal: AuthP
   }, 200, API_HEADERS);
 }
 
+async function promoteProductionModule(request: Request, env: Env): Promise<Response> {
+  const origin = env.PRODUCTION_REGISTRY_PROMOTION_ORIGIN;
+  const keys = operationVerificationKeys(env.PRODUCTION_REGISTRY_PROMOTION_KEYS);
+  if (!origin || new URL(request.url).origin !== origin || !Object.keys(keys).length) {
+    throw new HttpError(404, "Queued production promotion is unavailable.");
+  }
+  const payload = await parsePromoteRequest(request);
+  if (payload.sourceChannel !== "preview" || payload.targetChannel !== "prod" || payload.publishedAt !== undefined) {
+    throw new HttpError(403, "Production promotion requires a saved Preview release.");
+  }
+  const requestId = request.headers.get("x-idempotency-key") ?? "";
+  const audience = "suncoast:mfe-registry:production";
+  const grant = await verifyOperationAuthorization(request.headers.get("authorization"), keys, {
+    audience,
+    operation: "platform.registry.mfe.promote-production",
+    requestId,
+    resource: {
+      module_key: payload.moduleKey,
+      module_version: payload.moduleVersion,
+      source_channel: "preview",
+      target_channel: "prod",
+    },
+  });
+  if (request.headers.get("x-suncoast-registry-actor") !== grant.actor) {
+    throw new HttpError(403, "The operation actor does not match the signed authorization.");
+  }
+  const result = await promoteModuleVersion(
+    env.REGISTRY_DB, payload.moduleKey, payload.moduleVersion, "preview", "prod",
+    { subject: grant.actor, email: null, issuer: "suncoast:graphql:operations", audience },
+    `internal-prod:${requestId}`, {
+      validationOptions: promotionValidationOptions(env),
+      retentionOptions: { maxVersions: 0 },
+      authorizationExpiresAt: grant.expiration * 1000,
+    },
+  );
+  return jsonResponse(result, 200, API_HEADERS);
+}
+
 function buildErrorResponse(error: unknown): Response {
   if (error instanceof HttpError) {
     return jsonResponse(
@@ -748,7 +787,13 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
         versionsLimit,
         versionsOffset,
       });
-      return jsonResponse(result, 200, API_HEADERS);
+      const productionPromotionAvailable =
+        env.PRODUCTION_REGISTRY_PROMOTION_ORIGIN === url.origin &&
+        Object.keys(operationVerificationKeys(env.PRODUCTION_REGISTRY_PROMOTION_KEYS)).length > 0;
+      return jsonResponse({
+        ...result,
+        ...(productionPromotionAvailable ? { queued_production_promotion: true } : {}),
+      }, 200, API_HEADERS);
     }
 
     if (parts.length === 4) {
@@ -772,6 +817,10 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
 
   if (request.method === "POST" && pathname === "/v1/internal-preview/modules/promote") {
     return promotePreviewModule(request, env, requirePreviewRegistryWriter(request, env));
+  }
+
+  if (request.method === "POST" && pathname === "/v1/internal-production/modules/promote") {
+    return promoteProductionModule(request, env);
   }
 
   if (request.method === "POST" && pathname === "/v1/auth/apps/upsert") {

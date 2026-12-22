@@ -245,6 +245,27 @@ that needs to be restored before directing requests to the new database.
 Set the sensitive Terraform variable `preview_registry_writer_token` in that
 workspace. Use the same dedicated credential as the GraphQL worker's Vault
 entry `secret/data/graphql-registry-preview-writer-token` with field `value`.
+
+### Internal production MFE promotion
+
+The production worker accepts `POST /v1/internal-production/modules/promote`
+for an existing Preview-channel version in the production registry. It verifies
+the GraphQL-issued operation authorization and uses the existing release
+validation rules. The authorization binds the user, operation, release,
+destination, and idempotency key. The version, active release pointer, and
+audit receipt are written in one transaction for queued promotions.
+
+After the GraphQL signing bootstrap has run, set
+`production_registry_promotion_keys` on the production Terraform workspace.
+This is a map of Vault key versions to public PEM keys, such as `v1`. Retrieve
+only the public key from `graphql-operation-signing/keys/production-operations`.
+The endpoint stays unavailable while the map is empty.
+
+For rotation, add the new public key to this map and deploy it before updating
+`OPERATION_SIGNING_KEY_VERSION` on the GraphQL authorization service. Retire the
+previous public key after its authorizations have expired. After rebuilding Vault
+from a deployment without the prior key, replace the trusted public key before
+enabling queued promotion again.
 Terraform binds this credential only to the Preview Worker. The routes require
 the Preview origin and the service credential and accept requests only for Auth
 updates and promotions to Preview.
