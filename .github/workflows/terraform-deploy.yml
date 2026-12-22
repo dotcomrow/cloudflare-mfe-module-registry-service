@@ -96,6 +96,12 @@ jobs:
         if: ${{ steps.check_state.outputs.initial_deploy_state == 'disabled_manually' }}
         run: npm ci
 
+      - name: Validate production promotion
+        if: ${{ steps.target.outputs.deployment_environment == 'production' }}
+        run: |
+          npm run check
+          npm run test:production-promotion
+
       - name: Resolve Wrangler config
         if: ${{ steps.check_state.outputs.initial_deploy_state == 'disabled_manually' }}
         run: npm run cf:resolve-config

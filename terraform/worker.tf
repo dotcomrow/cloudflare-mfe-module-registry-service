@@ -186,16 +186,16 @@ resource "cloudflare_worker_version" "app" {
       name = "PREVIEW_REGISTRY_WRITER_TOKEN"
       text = var.preview_registry_writer_token
     },
-    ] : [], !local.is_preview_deployment && var.production_registry_promotion_token != "" ? [
+    ] : [], !local.is_preview_deployment && length(var.production_registry_promotion_keys) > 0 ? [
     {
       type = "plain_text"
       name = "PRODUCTION_REGISTRY_PROMOTION_ORIGIN"
       text = "https://${local.app_hostname}"
     },
     {
-      type = "secret_text"
-      name = "PRODUCTION_REGISTRY_PROMOTION_TOKEN"
-      text = var.production_registry_promotion_token
+      type = "plain_text"
+      name = "PRODUCTION_REGISTRY_PROMOTION_KEYS"
+      text = jsonencode(var.production_registry_promotion_keys)
     },
   ] : [])
 

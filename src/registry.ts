@@ -1380,6 +1380,7 @@ export interface PromoteModuleVersionOptions {
   publishedAt?: string;
   validationOptions?: PublishValidationOptions;
   retentionOptions?: ModuleVersionRetentionOptions;
+  authorizationExpiresAt?: number;
 }
 
 export async function promoteModuleVersion(
@@ -1422,6 +1423,7 @@ export async function promoteModuleVersion(
     idempotencyKeyHeader,
     options?.validationOptions,
     options?.retentionOptions,
+    options?.authorizationExpiresAt,
   );
 
   return {
@@ -1435,11 +1437,19 @@ export async function promoteModuleVersion(
   };
 }
 
-async function findExistingPublishResponse(db: D1Database, idempotencyKey: string): Promise<Record<string, unknown> | null> {
+async function findExistingPublishResponse(
+  db: D1Database,
+  idempotencyKey: string,
+  identity?: { hash: string; principal: string },
+): Promise<Record<string, unknown> | null> {
   const existing = await db
-    .prepare("SELECT response_json FROM publish_events WHERE idempotency_key = ? LIMIT 1")
+    .prepare("SELECT response_json, request_hash, principal FROM publish_events WHERE idempotency_key = ? LIMIT 1")
     .bind(idempotencyKey)
-    .first<PublishRow>();
+    .first<PublishRow & { request_hash: string; principal: string | null }>();
+
+  if (existing && identity && (existing.request_hash !== identity.hash || existing.principal !== identity.principal)) {
+    throw new HttpError(409, "The operation ID already belongs to a different promotion.");
+  }
 
   if (!existing?.response_json) {
     return null;
@@ -1661,6 +1671,7 @@ export async function publishModuleVersion(
   idempotencyKeyHeader: string | null,
   validationOptions?: PublishValidationOptions,
   retentionOptions?: ModuleVersionRetentionOptions,
+  authorizationExpiresAt?: number,
 ): Promise<Record<string, unknown>> {
   await ensureRegistrySchema(db);
 
@@ -1715,7 +1726,10 @@ export async function publishModuleVersion(
   const idempotencyKey = idempotencyKeyHeader?.trim() || (await hashHexFromText(fallbackIdempotencySeed));
   const requestHash = await hashHexFromText(requestBodyText);
 
-  const existingResponse = await findExistingPublishResponse(db, idempotencyKey);
+  const queuedPromotion = authorizationExpiresAt !== undefined;
+  const publisher = principal.email ?? principal.subject;
+  const identity = queuedPromotion ? { hash: requestHash, principal: publisher } : undefined;
+  const existingResponse = await findExistingPublishResponse(db, idempotencyKey, identity);
   if (existingResponse) {
     return {
       ...existingResponse,
@@ -1723,7 +1737,7 @@ export async function publishModuleVersion(
     };
   }
 
-  await db
+  const upsertModule = db
     .prepare(
       `
       INSERT INTO modules (
@@ -1743,10 +1757,9 @@ export async function publishModuleVersion(
         updated_at = excluded.updated_at
       `,
     )
-    .bind(payload.module_key, payload.provider ?? null, payload.component_type ?? null, now, now)
-    .run();
+    .bind(payload.module_key, payload.provider ?? null, payload.component_type ?? null, now, now);
 
-  await db
+  const upsertVersion = db
     .prepare(
       `
       INSERT INTO module_versions (
@@ -1811,40 +1824,37 @@ export async function publishModuleVersion(
       toStableJson(screenshots),
       toStableJson(integrations),
       toStableJson(parameters),
-      principal.email ?? principal.subject,
+      publisher,
       now,
       now,
-    )
-    .run();
+    );
 
-  if (payload.channel === "preview") {
-    await db
-      .prepare(
-        "UPDATE modules SET latest_version_preview = ?, latest_published_at_preview = ?, updated_at = ? WHERE module_key = ?",
-      )
-      .bind(payload.module_version, publishedAt, now, payload.module_key)
-      .run();
-  } else {
-    await db
-      .prepare(
-        "UPDATE modules SET latest_version_prod = ?, latest_published_at_prod = ?, updated_at = ? WHERE module_key = ?",
-      )
-      .bind(payload.module_version, publishedAt, now, payload.module_key)
-      .run();
+  const setLatest = db.prepare(
+    payload.channel === "preview"
+      ? "UPDATE modules SET latest_version_preview = ?, latest_published_at_preview = ?, updated_at = ? WHERE module_key = ?"
+      : "UPDATE modules SET latest_version_prod = ?, latest_published_at_prod = ?, updated_at = ? WHERE module_key = ?",
+  ).bind(payload.module_version, publishedAt, now, payload.module_key);
+
+  if (!queuedPromotion) {
+    await upsertModule.run();
+    await upsertVersion.run();
+    await setLatest.run();
   }
 
-  const retention = await pruneModuleVersions(
-    db,
-    payload.module_key,
-    {
-      ...retentionOptions,
-      preserve: {
-        moduleVersion: payload.module_version,
-        channel: payload.channel,
+  const retention = queuedPromotion
+    ? { enabled: false, max_versions: 0, deleted_versions: 0 }
+    : await pruneModuleVersions(
+      db,
+      payload.module_key,
+      {
+        ...retentionOptions,
+        preserve: {
+          moduleVersion: payload.module_version,
+          channel: payload.channel,
+        },
       },
-    },
-    now,
-  );
+      now,
+    );
 
   const responsePayload: Record<string, unknown> = {
     ok: true,
@@ -1862,7 +1872,7 @@ export async function publishModuleVersion(
     },
   };
 
-  await db
+  const saveEvent = db
     .prepare(
       `
       INSERT INTO publish_events (
@@ -1875,11 +1885,11 @@ export async function publishModuleVersion(
         response_json,
         created_at
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(idempotency_key) DO UPDATE SET
+      ${queuedPromotion ? "" : `ON CONFLICT(idempotency_key) DO UPDATE SET
         request_hash = excluded.request_hash,
         principal = excluded.principal,
         response_json = excluded.response_json,
-        created_at = excluded.created_at
+        created_at = excluded.created_at`}
       `,
     )
     .bind(
@@ -1888,11 +1898,26 @@ export async function publishModuleVersion(
       payload.module_version,
       payload.channel,
       requestHash,
-      principal.email ?? principal.subject,
+      publisher,
       JSON.stringify(responsePayload),
       now,
-    )
-    .run();
+    );
+
+  if (authorizationExpiresAt !== undefined) {
+    if (authorizationExpiresAt <= Date.now()) {
+      throw new HttpError(403, "Production promotion authorization expired before publication.");
+    }
+    try {
+      // The unique receipt and the release write succeed together or roll back together.
+      await db.batch([saveEvent, upsertModule, upsertVersion, setLatest]);
+    } catch (error) {
+      const receipt = await findExistingPublishResponse(db, idempotencyKey, identity);
+      if (!receipt) throw error;
+      return { ...receipt, idempotent_replay: true };
+    }
+  } else {
+    await saveEvent.run();
+  }
 
   return responsePayload;
 }

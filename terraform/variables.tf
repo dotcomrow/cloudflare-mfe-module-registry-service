@@ -128,15 +128,18 @@ variable "preview_registry_writer_token" {
   }
 }
 
-variable "production_registry_promotion_token" {
-  type        = string
-  sensitive   = true
-  default     = ""
-  description = "Dedicated Internal production MFE promotion token. Set in the production workspace only."
+variable "production_registry_promotion_keys" {
+  type        = map(string)
+  default     = {}
+  description = "Public PEM verification keys indexed by Vault key version, for example v1. Set in the production workspace only."
 
   validation {
-    condition     = var.production_registry_promotion_token == "" || can(regex("^[A-Za-z0-9_-]{43,128}$", var.production_registry_promotion_token))
-    error_message = "The production promotion token must be empty or a 43–128 character base64url token."
+    condition = alltrue([
+      for id, pem in var.production_registry_promotion_keys :
+      can(regex("^v[1-9][0-9]{0,9}$", id)) && startswith(trimspace(pem), "-----BEGIN PUBLIC KEY-----") &&
+      endswith(trimspace(pem), "-----END PUBLIC KEY-----")
+    ])
+    error_message = "Provide public PEM keys indexed by Vault key version, such as v1."
   }
 }
 

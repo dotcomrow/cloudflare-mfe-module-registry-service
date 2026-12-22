@@ -12,6 +12,7 @@
     "db:migrate:preview": "npm run cf:resolve-config && wrangler d1 migrations apply REGISTRY_DB --env preview --config wrangler.resolved.jsonc",
     "db:migrate:production": "npm run cf:resolve-config && wrangler d1 migrations apply REGISTRY_DB --env production --config wrangler.resolved.jsonc",
     "typecheck": "tsc --noEmit",
+    "test:production-promotion": "node --test tests/production-promotion.test.mjs",
     "check": "npm run typecheck"
   },
   "devDependencies": {
