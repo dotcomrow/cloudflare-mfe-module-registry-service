@@ -929,6 +929,46 @@ export async function getAuthGatewayApp(db: D1Database, slug: string): Promise<A
   return toAuthGatewayAppRecord(row);
 }
 
+export async function updateAuthGatewayApp(
+  db: D1Database,
+  payload: AuthGatewayAppUpsertPayload,
+  principal: AuthPrincipal,
+  expectedUpdatedAt: unknown,
+): Promise<AuthGatewayAppRecord> {
+  if (typeof expectedUpdatedAt !== "string"
+    || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(expectedUpdatedAt)
+    || !Number.isFinite(Date.parse(expectedUpdatedAt))) {
+    throw new HttpError(400, "expected_updated_at must be the saved registration timestamp.");
+  }
+  await ensureRegistrySchema(db);
+  const next = validateAuthGatewayAppUpsertPayload(payload);
+  const now = new Date(Math.max(Date.now(), Date.parse(expectedUpdatedAt) + 1)).toISOString();
+
+  const row = await db.prepare(
+    `
+    UPDATE auth_gateway_apps
+    SET display_name = ?, base_url = ?, base_urls_json = ?, enabled = ?,
+        updated_by = ?, updated_at = ?
+    WHERE slug = ? AND updated_at = ? AND module_key IS ?
+    RETURNING *
+    `,
+  ).bind(
+    next.display_name,
+    next.base_url,
+    JSON.stringify(next.base_urls),
+    next.enabled ? 1 : 0,
+    principal.email ?? principal.subject,
+    now,
+    next.slug,
+    expectedUpdatedAt,
+    next.module_key ?? null,
+  ).first<AuthGatewayAppRow>();
+  if (!row) {
+    throw new HttpError(409, "The Auth app registration changed. Reload it before saving.");
+  }
+  return toAuthGatewayAppRecord(row);
+}
+
 export async function upsertAuthGatewayApp(
   db: D1Database,
   payload: AuthGatewayAppUpsertPayload,
