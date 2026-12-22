@@ -44,6 +44,12 @@ variable "manage_d1_resources" {
   default     = true
 }
 
+variable "manage_workspace_preview_d1" {
+  type        = bool
+  description = "Provision a Preview-only registry database in the Preview workspace when manage_d1_resources is false."
+  default     = false
+}
+
 variable "d1_dev_registry_name" {
   type        = string
   description = "Preview D1 database name."
