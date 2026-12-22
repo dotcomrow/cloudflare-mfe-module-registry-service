@@ -245,6 +245,18 @@ that needs to be restored before directing requests to the new database.
 Set the sensitive Terraform variable `preview_registry_writer_token` in that
 workspace. Use the same dedicated credential as the GraphQL worker's Vault
 entry `secret/data/graphql-registry-preview-writer-token` with field `value`.
+
+### Internal production MFE promotion
+
+The production worker accepts `POST /v1/internal-production/modules/promote`
+for an existing Preview-channel version in the production registry. It uses
+the same release validation and audit trail as the existing promotion API.
+This route only updates the requested module's production release.
+
+Set the sensitive `production_registry_promotion_token` Terraform variable
+on the production workspace only. Provide the same dedicated value to the
+GraphQL worker through `secret/data/graphql-registry-production-promotion-token`
+with field `value`. Leave both unset until the reviewed production rollout.
 Terraform binds this credential only to the Preview Worker. The routes require
 the Preview origin and the service credential and accept requests only for Auth
 updates and promotions to Preview.

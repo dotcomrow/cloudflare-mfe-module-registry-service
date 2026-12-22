@@ -128,6 +128,18 @@ variable "preview_registry_writer_token" {
   }
 }
 
+variable "production_registry_promotion_token" {
+  type        = string
+  sensitive   = true
+  default     = ""
+  description = "Dedicated Internal production MFE promotion token. Set in the production workspace only."
+
+  validation {
+    condition     = var.production_registry_promotion_token == "" || can(regex("^[A-Za-z0-9_-]{43,128}$", var.production_registry_promotion_token))
+    error_message = "The production promotion token must be empty or a 43–128 character base64url token."
+  }
+}
+
 variable "manage_worker_domains" {
   type        = bool
   description = "When true, Terraform manages Workers custom domain mappings."

@@ -520,12 +520,13 @@ async function parsePromoteRequest(request: Request): Promise<ParsedPromoteReque
   };
 }
 
-function requirePreviewRegistryWriter(request: Request, env: Env): AuthPrincipal {
-  const origin = env.PREVIEW_REGISTRY_WRITE_ORIGIN;
+function requireScopedRegistryWriter(request: Request, env: Env, target: "preview" | "prod"): AuthPrincipal {
+  const production = target === "prod";
+  const origin = production ? env.PRODUCTION_REGISTRY_PROMOTION_ORIGIN : env.PREVIEW_REGISTRY_WRITE_ORIGIN;
   if (!origin || new URL(request.url).origin !== origin) {
-    throw new HttpError(404, "Preview registry writes are unavailable.");
+    throw new HttpError(404, "Scoped registry writes are unavailable.");
   }
-  const expected = env.PREVIEW_REGISTRY_WRITER_TOKEN ?? "";
+  const expected = (production ? env.PRODUCTION_REGISTRY_PROMOTION_TOKEN : env.PREVIEW_REGISTRY_WRITER_TOKEN) ?? "";
   const supplied = request.headers.get("authorization")?.match(/^Bearer ([A-Za-z0-9_-]{43,128})$/)?.[1];
   const encode = new TextEncoder();
   const subtle = crypto.subtle as SubtleCrypto & {
@@ -533,13 +534,13 @@ function requirePreviewRegistryWriter(request: Request, env: Env): AuthPrincipal
   };
   if (!/^[A-Za-z0-9_-]{43,128}$/.test(expected) || !supplied || supplied.length !== expected.length
       || !subtle.timingSafeEqual(encode.encode(supplied), encode.encode(expected))) {
-    throw new HttpError(403, "Preview registry writer authorization required.");
+    throw new HttpError(403, "Scoped registry writer authorization required.");
   }
   const actor = request.headers.get("x-suncoast-registry-actor") ?? "";
   if (!/^[A-Za-z0-9][A-Za-z0-9:._@-]{0,191}$/.test(actor)) {
     throw new HttpError(400, "A verified registry operator is required.");
   }
-  return { subject: actor, email: null, issuer: origin, audience: "preview-registry-writer" };
+  return { subject: actor, email: null, issuer: origin, audience: `${target}-registry-writer` };
 }
 
 async function editPreviewAuthApp(request: Request, env: Env, principal: AuthPrincipal): Promise<Response> {
@@ -580,20 +581,23 @@ function promotionValidationOptions(env: Env) {
   };
 }
 
-async function promotePreviewModule(request: Request, env: Env, principal: AuthPrincipal): Promise<Response> {
+async function promoteScopedModule(
+  request: Request, env: Env, principal: AuthPrincipal, target: "preview" | "prod",
+): Promise<Response> {
+  const source = target === "prod" ? "preview" : "prod";
   const payload = await parsePromoteRequest(request);
-  if (payload.sourceChannel !== "prod" || payload.targetChannel !== "preview" || payload.publishedAt !== undefined) {
-    throw new HttpError(403, "This operation only promotes a saved source release to Preview.");
+  if (payload.sourceChannel !== source || payload.targetChannel !== target || payload.publishedAt !== undefined) {
+    throw new HttpError(403, "This operation only promotes a saved release to its configured channel.");
   }
   const requestId = request.headers.get("x-idempotency-key") ?? "";
   if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(requestId)) {
     throw new HttpError(400, "A UUID operation ID is required.");
   }
   await promoteModuleVersion(
-    env.REGISTRY_DB, payload.moduleKey, payload.moduleVersion, "prod", "preview", principal,
-    `internal-preview:${requestId}`, {
+    env.REGISTRY_DB, payload.moduleKey, payload.moduleVersion, source, target, principal,
+    `internal-${target}:${requestId}`, {
       validationOptions: promotionValidationOptions(env),
-      // Shared retention spans both channel labels. This endpoint only changes Preview releases.
+      // Shared retention spans both channel labels. This operation updates just the selected release.
       retentionOptions: { maxVersions: 0 },
     },
   );
@@ -601,7 +605,7 @@ async function promotePreviewModule(request: Request, env: Env, principal: AuthP
     ok: true,
     module_key: payload.moduleKey,
     module_version: payload.moduleVersion,
-    target_channel: "preview",
+    target_channel: target,
   }, 200, API_HEADERS);
 }
 
@@ -767,11 +771,15 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
   }
 
   if (request.method === "POST" && pathname === "/v1/internal-preview/auth-apps/update") {
-    return editPreviewAuthApp(request, env, requirePreviewRegistryWriter(request, env));
+    return editPreviewAuthApp(request, env, requireScopedRegistryWriter(request, env, "preview"));
   }
 
   if (request.method === "POST" && pathname === "/v1/internal-preview/modules/promote") {
-    return promotePreviewModule(request, env, requirePreviewRegistryWriter(request, env));
+    return promoteScopedModule(request, env, requireScopedRegistryWriter(request, env, "preview"), "preview");
+  }
+
+  if (request.method === "POST" && pathname === "/v1/internal-production/modules/promote") {
+    return promoteScopedModule(request, env, requireScopedRegistryWriter(request, env, "prod"), "prod");
   }
 
   if (request.method === "POST" && pathname === "/v1/auth/apps/upsert") {
