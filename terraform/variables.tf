@@ -40,7 +40,7 @@ variable "deployment_environment" {
 
 variable "manage_d1_resources" {
   type        = bool
-  description = "When true, Terraform creates D1 databases; when false it only looks up existing database IDs."
+  description = "Manage the production D1 database in this workspace instead of looking it up."
   default     = true
 }
 
@@ -52,7 +52,7 @@ variable "manage_workspace_preview_d1" {
 
 variable "d1_dev_registry_name" {
   type        = string
-  description = "Preview D1 database name."
+  description = "Name of an existing D1 database to look up in the Preview workspace."
   default     = "mfe-module-registry-dev"
 }
 
