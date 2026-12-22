@@ -227,6 +227,28 @@ Optional GitHub Repository Variables can override workspace names:
 - `TFC_WORKSPACE_PRODUCTION`
 - `TFC_WORKSPACE_PREVIEW`
 
+### Internal Preview registry writes
+
+Deploy the reviewed `prod` ref to the registry Preview workspace using the
+`preview_from_prod` input on Terraform Deploy. Provision the Preview workspace
+first if it is absent. It must use the existing Preview D1 database and a
+distinct Preview custom domain. The GraphQL worker uses
+`cloudflare-mfe-module-registry-service-preview.suncoast.systems`.
+
+Set the sensitive Terraform variable `preview_registry_writer_token` in that
+workspace. Use the same dedicated credential as the GraphQL worker's Vault
+entry `secret/data/graphql-registry-preview-writer-token` with field `value`.
+Terraform binds this credential only to the Preview Worker. The routes require
+the Preview origin and the service credential and accept requests only for Auth
+updates and promotions to Preview.
+
+Use an existing disposable Auth registration in the Preview database to test
+updates. For a promotion test, publish a disposable source into the `prod`
+channel of the **Preview** database using the existing publisher, then promote
+that source to `preview`. Both channel labels in this test refer to the Preview
+database. The operation reuses the source assets and leaves the source release in
+place.
+
 ## Terraform Cloud Configuration
 
 GitHub configuration:

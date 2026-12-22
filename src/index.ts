@@ -18,7 +18,7 @@ import {
   validateAuthGatewayAppUpsertPayload,
   validatePublishPayload,
 } from "./registry";
-import type { Env, PublishChannel, PublishPayload } from "./types";
+import type { AuthPrincipal, Env, PublishChannel, PublishPayload } from "./types";
 import { renderIndexHtml } from "./ui";
 import { HttpError, isRecord, jsonResponse, toBooleanFlag } from "./util";
 
@@ -520,6 +520,91 @@ async function parsePromoteRequest(request: Request): Promise<ParsedPromoteReque
   };
 }
 
+function requirePreviewRegistryWriter(request: Request, env: Env): AuthPrincipal {
+  const origin = env.PREVIEW_REGISTRY_WRITE_ORIGIN;
+  if (!origin || new URL(request.url).origin !== origin) {
+    throw new HttpError(404, "Preview registry writes are unavailable.");
+  }
+  const expected = env.PREVIEW_REGISTRY_WRITER_TOKEN ?? "";
+  const supplied = request.headers.get("authorization")?.match(/^Bearer ([A-Za-z0-9_-]{43,128})$/)?.[1];
+  const encode = new TextEncoder();
+  const subtle = crypto.subtle as SubtleCrypto & {
+    timingSafeEqual(first: Uint8Array, second: Uint8Array): boolean;
+  };
+  if (!/^[A-Za-z0-9_-]{43,128}$/.test(expected) || !supplied || supplied.length !== expected.length
+      || !subtle.timingSafeEqual(encode.encode(supplied), encode.encode(expected))) {
+    throw new HttpError(403, "Preview registry writer authorization required.");
+  }
+  const actor = request.headers.get("x-suncoast-registry-actor") ?? "";
+  if (!/^[A-Za-z0-9][A-Za-z0-9:._@-]{0,191}$/.test(actor)) {
+    throw new HttpError(400, "A verified registry operator is required.");
+  }
+  return { subject: actor, email: null, issuer: origin, audience: "preview-registry-writer" };
+}
+
+async function editPreviewAuthApp(request: Request, env: Env, principal: AuthPrincipal): Promise<Response> {
+  const text = await request.text();
+  if (text.length > 16384) {
+    throw new HttpError(413, "Auth app payload too large.");
+  }
+  let raw: unknown;
+  try {
+    raw = JSON.parse(text);
+  } catch {
+    throw new HttpError(400, "Auth app payload must be valid JSON.");
+  }
+  if (!isRecord(raw) || typeof raw.enabled !== "boolean" || !Array.isArray(raw.base_urls)) {
+    throw new HttpError(400, "Auth app edits require the enabled state and the saved URL list.");
+  }
+  const payload = validateAuthGatewayAppUpsertPayload(raw);
+  if (payload.base_urls.some((value) => {
+    const url = new URL(value);
+    return url.protocol !== "https:" || Boolean(url.username || url.password);
+  })) {
+    throw new HttpError(400, "Auth app edits require HTTPS URLs without embedded credentials.");
+  }
+  const app = await updateAuthGatewayApp(env.REGISTRY_DB, payload, principal,
+    raw.expected_updated_at);
+  return jsonResponse({ ok: true, slug: app.slug, updated_at: app.updated_at }, 200, API_HEADERS);
+}
+
+function promotionValidationOptions(env: Env) {
+  const strictMode = toBooleanFlag(env.PUBLISH_VALIDATION_STRICT, true);
+  return {
+    strictMode,
+    requirePropsSchema: toBooleanFlag(env.PUBLISH_VALIDATION_REQUIRE_PROPS_SCHEMA, strictMode),
+    requireDefaultProps: toBooleanFlag(env.PUBLISH_VALIDATION_REQUIRE_DEFAULT_PROPS, strictMode),
+    verifyAssetUrls: toBooleanFlag(env.PUBLISH_VALIDATION_VERIFY_ASSET_URLS, false),
+    validateManifestDocument: false,
+    remoteFetchTimeoutMs: parseBoundedInteger(env.PUBLISH_VALIDATION_TIMEOUT_MS, 8000, 1000, 30000),
+  };
+}
+
+async function promotePreviewModule(request: Request, env: Env, principal: AuthPrincipal): Promise<Response> {
+  const payload = await parsePromoteRequest(request);
+  if (payload.sourceChannel !== "prod" || payload.targetChannel !== "preview" || payload.publishedAt !== undefined) {
+    throw new HttpError(403, "This operation only promotes a saved source release to Preview.");
+  }
+  const requestId = request.headers.get("x-idempotency-key") ?? "";
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(requestId)) {
+    throw new HttpError(400, "A UUID operation ID is required.");
+  }
+  await promoteModuleVersion(
+    env.REGISTRY_DB, payload.moduleKey, payload.moduleVersion, "prod", "preview", principal,
+    `internal-preview:${requestId}`, {
+      validationOptions: promotionValidationOptions(env),
+      // Shared retention spans both channel labels. This endpoint only changes Preview releases.
+      retentionOptions: { maxVersions: 0 },
+    },
+  );
+  return jsonResponse({
+    ok: true,
+    module_key: payload.moduleKey,
+    module_version: payload.moduleVersion,
+    target_channel: "preview",
+  }, 200, API_HEADERS);
+}
+
 function buildErrorResponse(error: unknown): Response {
   if (error instanceof HttpError) {
     return jsonResponse(
@@ -681,6 +766,14 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
     }
   }
 
+  if (request.method === "POST" && pathname === "/v1/internal-preview/auth-apps/update") {
+    return editPreviewAuthApp(request, env, requirePreviewRegistryWriter(request, env));
+  }
+
+  if (request.method === "POST" && pathname === "/v1/internal-preview/modules/promote") {
+    return promotePreviewModule(request, env, requirePreviewRegistryWriter(request, env));
+  }
+
   if (request.method === "POST" && pathname === "/v1/auth/apps/upsert") {
     const principal = await requirePublishAuth(request, env);
     const bodyText = await request.text();
@@ -770,15 +863,7 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
     const principal = await requireKeycloakPublishAuth(request, env);
     const payload = await parsePromoteRequest(request);
     const idempotencyKey = request.headers.get("x-idempotency-key");
-    const strictValidation = toBooleanFlag(env.PUBLISH_VALIDATION_STRICT, true);
-    const validationOptions = {
-      strictMode: strictValidation,
-      requirePropsSchema: toBooleanFlag(env.PUBLISH_VALIDATION_REQUIRE_PROPS_SCHEMA, strictValidation),
-      requireDefaultProps: toBooleanFlag(env.PUBLISH_VALIDATION_REQUIRE_DEFAULT_PROPS, strictValidation),
-      verifyAssetUrls: toBooleanFlag(env.PUBLISH_VALIDATION_VERIFY_ASSET_URLS, false),
-      validateManifestDocument: false,
-      remoteFetchTimeoutMs: parseBoundedInteger(env.PUBLISH_VALIDATION_TIMEOUT_MS, 8000, 1000, 30000),
-    };
+    const validationOptions = promotionValidationOptions(env);
     const retentionOptions = {
       maxVersions: resolveModuleVersionRetentionLimit(env),
     };

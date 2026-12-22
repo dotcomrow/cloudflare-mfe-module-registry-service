@@ -110,6 +110,18 @@ variable "worker_preview_hostname" {
   default     = ""
 }
 
+variable "preview_registry_writer_token" {
+  type        = string
+  sensitive   = true
+  default     = ""
+  description = "Dedicated Internal Preview registry writer token. Set in the Preview workspace only; an empty value disables writes."
+
+  validation {
+    condition     = var.preview_registry_writer_token == "" || can(regex("^[A-Za-z0-9_-]{43,128}$", var.preview_registry_writer_token))
+    error_message = "The Preview registry writer token must be empty or a 43–128 character base64url token."
+  }
+}
+
 variable "manage_worker_domains" {
   type        = bool
   description = "When true, Terraform manages Workers custom domain mappings."
